@@ -16,7 +16,12 @@ export function desktopPlaybackFailure(message: string | null, watchUrl: string)
   };
 }
 
-export function desktopMediaSource(stream: ResolvedLiveStream, origin?: string): string {
-  if (!isYoutubeEmbedUrl(stream.manifestUrl)) return stream.manifestUrl;
+/**
+ * The desktop plays the resolved HLS manifest directly. `useEmbed` asks for the
+ * same video in YouTube's embedded player instead, for a runtime that cannot
+ * decode the manifest; it applies only where the publisher allows embedding.
+ */
+export function desktopMediaSource(stream: ResolvedLiveStream, origin?: string, useEmbed = false): string {
+  if (!isYoutubeEmbedUrl(stream.manifestUrl) && !(useEmbed && stream.embeddable === true)) return stream.manifestUrl;
   return buildYoutubeLiveEmbedUrl(stream.videoId, { muted: true, origin, widgetReferrer: origin });
 }

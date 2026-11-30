@@ -201,9 +201,49 @@ test("manifest refresh does not reschedule an unchanged expiry or retry unsuppor
       expect(timers()).toHaveLength(1);
       await act(async () => players[0]!.fail("Stream playback failed: manifestIncompatibleCodecsError"));
       expect(resolveStream).toHaveBeenCalledTimes(2);
+      expect(players).toHaveLength(1);
       expect(status()).toBe("stream error");
     });
   } finally {
     schedule.mockRestore();
   }
+});
+
+test("a runtime that cannot decode HLS plays the same verified video in the embed once", async () => {
+  const incompatible = "Stream playback failed: manifestIncompatibleCodecsError";
+  const hls = { ...embeddedStream, manifestUrl: "https://example.test/live.m3u8", embeddable: true, expiresAt: Date.now() + 3_600_000 };
+  const cnbc = { ...fallbackTvStream(TV_CHANNELS[1], { videoId: "cnbcvideo01" }), manifestUrl: "https://example.test/cnbc.m3u8", embeddable: true };
+  const results = [hls, { ...hls, manifestUrl: "https://example.test/live-renewed.m3u8" }, hls, cnbc];
+  await withPane(results, async ({ players, click, control, select, status, openExternal }) => {
+    const muteLabel = () => readFooter()?.hints?.find((hint) => hint.id === "mute")?.label;
+    expect(players[0]?.src).toBe(hls.manifestUrl);
+    await control("mute");
+    expect(muteLabel()).toBe("ute");
+
+    await act(async () => players[0]!.fail(incompatible));
+    expect(resolveStream).toHaveBeenCalledTimes(1);
+    expect(players).toHaveLength(2);
+    const embedSrc = new URL(players[1]!.src!);
+    expect(`${embedSrc.origin}${embedSrc.pathname}`).toBe(`https://www.youtube.com/embed/${hls.videoId}`);
+    expect(embedSrc.searchParams.get("mute")).toBe("1");
+    expect(status()).toBe("buffering live");
+    expect(muteLabel()).toBe("unmute");
+
+    // The one recovery re-resolves; a renewed manifest for the same video does not restart a failed embed.
+    await act(async () => players[1]!.fail());
+    expect(resolveStream).toHaveBeenCalledTimes(2);
+    expect(players).toHaveLength(2);
+    expect(status()).toBe("stream error");
+    await click("Open in browser");
+    expect(openExternal).toHaveBeenCalledWith(hls.watchUrl);
+
+    await click("Try again");
+    expect(players).toHaveLength(3);
+    expect(players[2]?.src).toBe(players[1]?.src);
+    expect(status()).toBe("buffering live");
+
+    await select("cnbc");
+    expect(new URL(players.at(-1)!.src!).pathname).toBe("/embed/cnbcvideo01");
+    expect(players.some(({ src }) => src === cnbc.manifestUrl)).toBe(false);
+  });
 });
