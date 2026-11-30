@@ -7,7 +7,7 @@ import { Box, ImageSurface, MediaSurface, Text, useRendererHost, useUiHost, type
 import { getTvChannel, TV_CHANNELS, type TvChannelId } from "./channels";
 import type { ResolvedLiveStream } from "./types";
 import { isYoutubeEmbedUrl } from "./youtube-embed";
-import { desktopMediaSource, desktopPlaybackFailure, isIncompatibleCodecError } from "./desktop-playback";
+import { canPlayYoutubeEmbed, desktopMediaSource, desktopPlaybackFailure, INCOMPATIBLE_CODECS, isIncompatibleCodecError } from "./desktop-playback";
 import { TV_STREAM_CAPABILITY_ID } from "./capability";
 
 type PlaybackState = "idle" | "loading" | "playing" | "paused" | "error";
@@ -48,11 +48,17 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
   const mediaRef = useRef<MediaSurfaceHandle | null>(null);
   const recoveredRef = useRef(false);
   // Set once this runtime fails to decode a manifest. It stays set for the
-  // pane's life: later embeddable streams go straight to the embedded player.
+  // pane's life: later embeddable streams go straight to the embedded player
+  // when this runtime can play them there.
   const manifestUnsupportedRef = useRef(false);
   const generationRef = useRef(0);
   const channel = getTvChannel(channelId);
   const { stream, attempt, playbackError, playbackState, embed } = media.stream?.sourceId === channel.id ? media : INITIAL_MEDIA;
+  const desktopSrc = isDesktop && stream ? desktopMediaSource(stream, activeWebOrigin(), embed) : "";
+  // A stream that only YouTube's embedded player can show, on a runtime that
+  // cannot decode it, is explained at once rather than left to time out there.
+  const undecodable = !!stream && isYoutubeEmbedUrl(desktopSrc) && !canPlayYoutubeEmbed(stream);
+  const desktopError = playbackError ?? (undecodable ? INCOMPATIBLE_CODECS : null);
 
   // The active channel tab names the channel, so the title stays "TV". Setting
   // it also replaces the "TV: <channel>" title older versions saved in layouts.
@@ -81,7 +87,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
       if (generation !== generationRef.current) return null;
       if (nextStream.sourceId !== channel.id) throw new Error(`${channel.name} did not return a verified stream.`);
       setMedia((current) => {
-        const embed = manifestUnsupportedRef.current && nextStream.embeddable === true;
+        const embed = manifestUnsupportedRef.current && nextStream.embeddable === true && canPlayYoutubeEmbed(nextStream);
         // An embed is the same player for as long as the video is, whatever its manifest URL.
         const unchanged = current.stream?.sourceId === nextStream.sourceId && (current.embed
           ? embed && current.stream.videoId === nextStream.videoId
@@ -126,14 +132,17 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
   }, [embed, expiresAt, isDesktop, load, manifestUrl, playbackError]);
 
   // A manifest this runtime cannot decode is replaced, once, by the same
-  // verified video in YouTube's embedded player, if its publisher allows that.
-  // A dead manifest can recover with a fresh URL. A channel visit or a manual
-  // retry gets one automatic resolution, even if successive failures change IDs.
+  // verified video in YouTube's embedded player, if its publisher allows that
+  // and this runtime can decode what that player would play. Otherwise the
+  // unsupported format is explained at once. A dead manifest can recover with
+  // a fresh URL. A channel visit or a manual retry gets one automatic
+  // resolution, even if successive failures change IDs.
   const embeddable = stream?.embeddable === true;
+  const isLive = stream?.isLive;
   const handlePlaybackError = useCallback((message: string) => {
     const unsupported = isIncompatibleCodecError(message);
     if (unsupported) manifestUnsupportedRef.current = true;
-    if (unsupported && embeddable && !embed) {
+    if (unsupported && embeddable && !embed && canPlayYoutubeEmbed({ isLive })) {
       setMuted(true);
       setMedia((current) => current.stream?.manifestUrl === manifestUrl && !current.embed
         ? { ...current, embed: true, playbackError: null, playbackState: "loading" }
@@ -144,7 +153,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
     if (!manifestUrl || unsupported || recoveredRef.current) return;
     recoveredRef.current = true;
     void load("refresh");
-  }, [embed, embeddable, load, manifestUrl, setPlaybackError]);
+  }, [embed, embeddable, isLive, load, manifestUrl, setPlaybackError]);
 
   const selectChannel = useCallback((nextId: string) => {
     if (TV_CHANNELS.some((item) => item.id === nextId)) {
@@ -182,7 +191,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
   const togglePlayback = useCallback(async () => {
     try {
       if (isDesktop) {
-        if (playbackError || playbackState === "error") retry();
+        if (desktopError || playbackState === "error") retry();
         else await mediaRef.current?.toggle();
       } else {
         await playInTerminal();
@@ -191,7 +200,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
       setPlaybackState("error");
       setPlaybackError(cause instanceof Error ? cause.message : String(cause));
     }
-  }, [isDesktop, playbackError, playbackState, playInTerminal, retry, setPlaybackError, setPlaybackState]);
+  }, [desktopError, isDesktop, playbackState, playInTerminal, retry, setPlaybackError, setPlaybackState]);
 
   const toggleMute = useCallback(() => {
     if (isDesktop) {
@@ -212,7 +221,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
     }
     if (event.name === "r") {
       event.preventDefault?.();
-      if (!stream || playbackError || playbackState === "error") retry();
+      if (!stream || desktopError || playbackState === "error") retry();
       else void load("refresh");
       return;
     }
@@ -234,7 +243,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
 
   const streamKind = stream?.isLive === false ? "latest replay" : "live";
   const replayDetail = stream?.isLive === false && stream.publishedText ? ` · ${stream.publishedText}` : "";
-  const failed = !!error || !!playbackError || playbackState === "error";
+  const failed = !!error || !!desktopError || playbackState === "error";
   const status = loading
     ? "resolving"
     : failed
@@ -293,12 +302,12 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
   });
   const mediaHeight = Math.max(6, height - (tabsInHeader ? 0 : 1));
   const retryAction = <Button label="Try again" variant="primary" onPress={retry} />;
-  const desktopFailure = desktopPlaybackFailure(playbackError, stream?.watchUrl ?? channel.channelUrl);
-  const desktopSrc = stream ? desktopMediaSource(stream, activeWebOrigin(), embed) : "";
+  const desktopFailure = desktopPlaybackFailure(desktopError, stream?.watchUrl ?? channel.channelUrl);
   const desktopErrorActions = <>
     <Button label={desktopFailure.open.label} variant="primary" onPress={() => { void renderer.openExternal(desktopFailure.open.url); }} />
     <Button label="Try again" onPress={retry} />
   </>;
+  const desktopFailureBody = <PaneStatusBody error={desktopFailure.message} align="center" actions={desktopErrorActions} />;
 
   return (
     <Box flexDirection="column" width={width} height={height}>
@@ -322,7 +331,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
         align="center"
         actions={isDesktop ? desktopErrorActions : retryAction}
       >
-      {stream ? isDesktop ? (
+      {stream ? isDesktop ? undecodable ? desktopFailureBody : (
         <MediaSurface
           key={`${attempt}:${desktopSrc}`}
           src={desktopSrc}
@@ -338,7 +347,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
           onMutedChange={setMuted}
           onError={handlePlaybackError}
         >
-          <PaneStatusBody error={desktopFailure.message} align="center" actions={desktopErrorActions} />
+          {desktopFailureBody}
         </MediaSurface>
       ) : (
         <Box flexGrow={1} flexDirection="column" alignItems="center" justifyContent="center" gap={1}>
