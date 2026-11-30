@@ -20,7 +20,7 @@ Open `TV` in the command bar. Existing Gloomberb installations restore this plug
 
 Press `1`, `2`, or `3` to change channels, `r` to refresh, `p` to play/pause, `m` to mute/unmute, and `o` to open the channel in your browser. The footer actions and channel tabs also support the mouse. If a stream can't play in the desktop app, select **Open in browser** to watch it there or **Try again** to retry in the pane.
 
-Public stream availability depends on the channel, your location, and consent requirements. The desktop player refreshes stream URLs before expiry and tries one automatic recovery when opening or retrying a channel, unless the format is unsupported. **Try again** starts a new player even if the URL has not changed.
+Public stream availability depends on the channel, your location, and consent requirements. The desktop player refreshes stream URLs before expiry and tries one automatic recovery when opening or retrying a channel. If the app can't decode a stream's video format, it plays the same video in YouTube's embedded player instead, muted, when the publisher allows embedding; otherwise use **Open in browser**. **Try again** starts a new player even if the URL has not changed.
 
 ## Development
 

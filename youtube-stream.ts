@@ -117,6 +117,7 @@ async function resolveLiveStream(channel: TvChannel): Promise<ResolvedTvStream> 
       title: verified.title,
       isLive: true,
       manifestUrl,
+      embeddable: verifyPlayerVideo(capture.raw, channel.channelId, videoId, true, true) !== undefined,
       watchUrl: `https://www.youtube.com/watch?v=${videoId}`,
       posterUrl: poster?.url,
       resolvedAt,

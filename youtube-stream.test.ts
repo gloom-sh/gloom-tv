@@ -55,7 +55,7 @@ for (const [index, source] of TV_CHANNELS.entries()) {
       (id) => info(playerResponse(id, id === candidateId ? foreign.channelId : source.channelId, { title: "Verified player title" })),
       async (getInfo) => {
         const stream = await resolveTvStream(source);
-        expect(stream).toMatchObject({ videoId: validId, sourceId: source.id, manifestUrl, isLive: true, title: "Verified player title" });
+        expect(stream).toMatchObject({ videoId: validId, sourceId: source.id, manifestUrl, isLive: true, title: "Verified player title", embeddable: true });
         expect(await resolveTvStream(source)).toBe(stream);
         expect(getInfo.mock.calls).toEqual([[candidateId, { client: "ANDROID" }], [validId, { client: "ANDROID" }]]);
       });
@@ -82,6 +82,14 @@ for (const [name, player] of [
     });
   });
 }
+
+test("HLS from a publisher that disallows embedding is still selected but never marked embeddable", async () => {
+  const browse = channelGrid(channel.channelId, "streams", [liveLockup(validId, "Own live")]);
+  const player = { ...playerResponse(validId, channel.channelId), playabilityStatus: { status: "OK", playableInEmbed: false } };
+  await withResolver(browse, () => info(player), async () => {
+    expect(await resolveTvStream(channel)).toMatchObject({ videoId: validId, manifestUrl, embeddable: false });
+  });
+});
 
 test("the HLS scan ignores shelf recommendations and only probes six grid candidates", async () => {
   const ids = Array.from({ length: 7 }, (_, index) => `abcdefghij${index}`);

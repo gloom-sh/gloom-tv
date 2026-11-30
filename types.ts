@@ -6,6 +6,8 @@ export interface ResolvedLiveStream {
   isLive?: boolean;
   publishedText?: string;
   manifestUrl: string;
+  /** The publisher allows this video in YouTube's embedded player. */
+  embeddable?: boolean;
   watchUrl: string;
   posterUrl?: string;
   resolvedAt: number;

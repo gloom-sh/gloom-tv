@@ -18,7 +18,9 @@ const INITIAL_MEDIA: {
   attempt: number;
   playbackError: string | null;
   playbackState: PlaybackState;
-} = { stream: null, attempt: 0, playbackError: null, playbackState: "idle" };
+  /** The desktop plays this stream's video in YouTube's embedded player instead of its manifest. */
+  embed: boolean;
+} = { stream: null, attempt: 0, playbackError: null, playbackState: "idle", embed: false };
 
 /** Re-resolve this long before expiry so playback never starts on a dead URL. */
 const MANIFEST_SAFETY_MARGIN_MS = 60_000;
@@ -45,9 +47,12 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
   const [muted, setMuted] = useState(true);
   const mediaRef = useRef<MediaSurfaceHandle | null>(null);
   const recoveredRef = useRef(false);
+  // Set once this runtime fails to decode a manifest. It stays set for the
+  // pane's life: later embeddable streams go straight to the embedded player.
+  const manifestUnsupportedRef = useRef(false);
   const generationRef = useRef(0);
   const channel = getTvChannel(channelId);
-  const { stream, attempt, playbackError, playbackState } = media.stream?.sourceId === channel.id ? media : INITIAL_MEDIA;
+  const { stream, attempt, playbackError, playbackState, embed } = media.stream?.sourceId === channel.id ? media : INITIAL_MEDIA;
 
   // The active channel tab names the channel, so the title stays "TV". Setting
   // it also replaces the "TV: <channel>" title older versions saved in layouts.
@@ -75,9 +80,14 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
       });
       if (generation !== generationRef.current) return null;
       if (nextStream.sourceId !== channel.id) throw new Error(`${channel.name} did not return a verified stream.`);
-      setMedia((current) => current.stream?.manifestUrl === nextStream.manifestUrl && current.stream.sourceId === nextStream.sourceId
-        ? { ...current, stream: nextStream }
-        : { ...INITIAL_MEDIA, attempt: current.attempt, stream: nextStream });
+      setMedia((current) => {
+        const embed = manifestUnsupportedRef.current && nextStream.embeddable === true;
+        // An embed is the same player for as long as the video is, whatever its manifest URL.
+        const unchanged = current.stream?.sourceId === nextStream.sourceId && (current.embed
+          ? embed && current.stream.videoId === nextStream.videoId
+          : current.stream.manifestUrl === nextStream.manifestUrl);
+        return unchanged ? { ...current, stream: nextStream } : { ...INITIAL_MEDIA, attempt: current.attempt, stream: nextStream, embed };
+      });
       return nextStream;
     } catch (cause) {
       if (generation !== generationRef.current) return null;
@@ -101,28 +111,40 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
   }, [load]);
 
   // Only the web player consumes a manifest it cannot renew on its own, so it is
-  // the only one that needs a timer. An embed URL never expires, and the terminal
+  // the only one that needs a timer. An embed never expires, and the terminal
   // player owns its URL for the life of the process: re-resolving behind it would
   // burn a YouTube round trip per pane without reaching the running player.
   const manifestUrl = stream?.manifestUrl;
   const expiresAt = stream?.expiresAt;
   useEffect(() => {
-    if (!manifestUrl || !expiresAt || !isDesktop || playbackError || isYoutubeEmbedUrl(manifestUrl)) return;
+    if (!manifestUrl || !expiresAt || !isDesktop || playbackError || embed || isYoutubeEmbedUrl(manifestUrl)) return;
     const delay = Math.max(5_000, expiresAt - MANIFEST_SAFETY_MARGIN_MS - Date.now());
     const timer = setTimeout(() => {
       void load("refresh");
     }, delay);
     return () => clearTimeout(timer);
-  }, [expiresAt, isDesktop, load, manifestUrl, playbackError]);
+  }, [embed, expiresAt, isDesktop, load, manifestUrl, playbackError]);
 
+  // A manifest this runtime cannot decode is replaced, once, by the same
+  // verified video in YouTube's embedded player, if its publisher allows that.
   // A dead manifest can recover with a fresh URL. A channel visit or a manual
   // retry gets one automatic resolution, even if successive failures change IDs.
+  const embeddable = stream?.embeddable === true;
   const handlePlaybackError = useCallback((message: string) => {
+    const unsupported = isIncompatibleCodecError(message);
+    if (unsupported) manifestUnsupportedRef.current = true;
+    if (unsupported && embeddable && !embed) {
+      setMuted(true);
+      setMedia((current) => current.stream?.manifestUrl === manifestUrl && !current.embed
+        ? { ...current, embed: true, playbackError: null, playbackState: "loading" }
+        : current);
+      return;
+    }
     setPlaybackError(message);
-    if (!manifestUrl || isIncompatibleCodecError(message) || recoveredRef.current) return;
+    if (!manifestUrl || unsupported || recoveredRef.current) return;
     recoveredRef.current = true;
     void load("refresh");
-  }, [load, manifestUrl, setPlaybackError]);
+  }, [embed, embeddable, load, manifestUrl, setPlaybackError]);
 
   const selectChannel = useCallback((nextId: string) => {
     if (TV_CHANNELS.some((item) => item.id === nextId)) {
@@ -272,6 +294,7 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
   const mediaHeight = Math.max(6, height - (tabsInHeader ? 0 : 1));
   const retryAction = <Button label="Try again" variant="primary" onPress={retry} />;
   const desktopFailure = desktopPlaybackFailure(playbackError, stream?.watchUrl ?? channel.channelUrl);
+  const desktopSrc = stream ? desktopMediaSource(stream, activeWebOrigin(), embed) : "";
   const desktopErrorActions = <>
     <Button label={desktopFailure.open.label} variant="primary" onPress={() => { void renderer.openExternal(desktopFailure.open.url); }} />
     <Button label="Try again" onPress={retry} />
@@ -301,8 +324,8 @@ export function TvPane({ paneId, focused, width, height }: PaneProps) {
       >
       {stream ? isDesktop ? (
         <MediaSurface
-          key={`${attempt}:${stream.manifestUrl}`}
-          src={desktopMediaSource(stream, activeWebOrigin())}
+          key={`${attempt}:${desktopSrc}`}
+          src={desktopSrc}
           title={stream.title}
           poster={stream.posterUrl}
           autoPlay
